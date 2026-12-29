@@ -3,36 +3,37 @@ import { Document, Types } from 'mongoose';
 
 export type UserAnswerDocument = UserAnswer & Document;
 
-@Schema({ timestamps: true }) // createdAt & updatedAt qo‘shiladi
+export interface Answer {
+  question: string;
+  givenAnswer: string;
+  correctAnswer: string;
+  isCorrect: boolean;
+}
+
+/** Bitta test natijasi: kim, qaysi testni ishladi va har savolga nima deb javob berdi. */
+@Schema({ timestamps: true })
 export class UserAnswer {
-  @Prop({ type: Types.ObjectId, ref: 'User', required: true })
-  user: Types.ObjectId; // Foydalanuvchi ID-si
+  @Prop({ required: true, index: true })
+  telegramId: number;
 
   @Prop({ type: Types.ObjectId, ref: 'TestCollection', required: true })
-  testCollection: Types.ObjectId; // Test to‘plami ID
+  testCollection: Types.ObjectId;
 
   @Prop({
     type: [
       {
+        _id: false,
         question: { type: String, required: true },
         givenAnswer: { type: String, required: true },
-        correctAnswer: { type: String, required: true }, // To‘g‘ri javob
-        isCorrect: { type: Boolean, default: function () { return this.givenAnswer === this.correctAnswer; } },
+        correctAnswer: { type: String, required: true },
+        isCorrect: { type: Boolean, required: true },
       },
     ],
   })
-  answers: {
-    question: string;
-    givenAnswer: string;
-    correctAnswer: string;
-    isCorrect: boolean;
-  }[];
+  answers: Answer[];
 
   @Prop({ required: true, default: 0 })
-  totalScore: number; // Umumiy ball
-
-  @Prop({ default: Date.now })
-  createdAt: Date;
+  totalScore: number;
 }
 
 export const UserAnswerSchema = SchemaFactory.createForClass(UserAnswer);

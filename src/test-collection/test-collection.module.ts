@@ -4,7 +4,6 @@ import { TestCollection, TestCollectionSchema } from '../schema/test-collection.
 import { TestCollectionService } from './test-collection.service';
 import { TestCollectionController } from './test-collection.controller';
 import { ConfigModule } from '@nestjs/config';
-import { AdminGuard } from '../guards/admin.guard';
 
 @Module({
   imports: [

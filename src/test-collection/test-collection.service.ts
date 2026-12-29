@@ -27,7 +27,7 @@ export class TestCollectionService {
 
   // ✅ 4. Testni yangilash
   async updateTest(id: string, updateData: Partial<TestCollection>): Promise<TestCollection | null> {
-    return this.testModel.findByIdAndUpdate(id, updateData, { new: true }).exec();
+    return this.testModel.findByIdAndUpdate(id, updateData, { returnDocument: 'after', runValidators: true }).exec();
   }
 
   // ✅ 5. Testni o‘chirish
