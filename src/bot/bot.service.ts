@@ -1,7 +1,9 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
 import { Telegraf, Context, Markup } from "telegraf";
 import { ConfigService } from "@nestjs/config";
 import { TestCollectionService } from "../test-collection/test-collection.service";
+import { UserAnswerService } from "../user-answer/user-answer.service";
+import { Answer } from "../schema/user-answer.schema";
 
 interface Session {
   step?: string;
@@ -14,25 +16,22 @@ interface Session {
     correctAnswer: string;
   }[];
   currentQuestionIndex?: number;
-  correctAnswers?: number;
   currentTest?: any;
   tests?: any[];
-  wrongAnswers?: {
-    question: string;
-    yourAnswer: string;
-    correctAnswer: string;
-  }[];
+  answers?: Answer[];
 }
 
 @Injectable()
-export class BotService {
+export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(BotService.name);
   private bot: Telegraf<Context>;
   private sessions = new Map<number, Session>();
   private adminIds: number[];
 
   constructor(
     private readonly configService: ConfigService,
-    private readonly testCollectionService: TestCollectionService
+    private readonly testCollectionService: TestCollectionService,
+    private readonly userAnswerService: UserAnswerService
   ) {
     const token = this.configService.get<string>("TG_TOKEN");
     if (!token) {
@@ -50,27 +49,42 @@ export class BotService {
 
     this.bot = new Telegraf(token);
     this.setupBotCommands();
-    this.bot.launch();
+    // Bitta foydalanuvchidagi xato (masalan, u botni bloklagan) butun botni to'xtatmasin
+    this.bot.catch((error) => this.logger.error("Xabarni qayta ishlashda xatolik", error));
+  }
+
+  onApplicationBootstrap() {
+    this.bot.launch(() => this.logger.log("Bot ishga tushdi")).catch((error) => {
+      this.logger.error(`Bot ishga tushmadi: ${error.message}`);
+      process.exitCode = 1;
+      process.kill(process.pid, "SIGTERM");
+    });
+  }
+
+  onModuleDestroy() {
+    try {
+      this.bot.stop();
+    } catch {
+      // Bot hali ishga tushmagan bo'lsa, to'xtatadigan narsa yo'q
+    }
   }
 
   public setupBotCommands() {
-    this.bot.start((ctx) => {
-      ctx.reply(
+    this.bot.start(async (ctx) => {
+      await ctx.reply(
         `Assalomu alaykum, ${ctx.from.first_name}! 😊\n\n📌 Matematik testlar botiga xush kelibsiz.\n\n📝 Buyruqlar:\n/tests - Test to‘plamlarini ko‘rish\n/cancel_test - Testni bekor qilish\n/addtest - Test qo‘shish\n/help - Yordam`
       );
     });
 
     this.bot.command("tests", async (ctx) => {
       try {
-        console.log("✅ /tests buyrug'i bajarilmoqda...");
         const availableLanguages =
           await this.testCollectionService.getAvailableLanguages();
-        console.log("📌 Mavjud tillar:", availableLanguages);
         if (!availableLanguages.length) {
           return ctx.reply("❌ Hozircha test mavjud emas.");
         }
 
-        ctx.reply(
+        await ctx.reply(
           "🌍 Iltimos, tilni tanlang:",
           Markup.keyboard(availableLanguages.map((lang) => [lang]))
             .oneTime()
@@ -79,47 +93,37 @@ export class BotService {
         this.sessions.set(ctx.from.id, { step: "select_language" });
       } catch (error) {
         console.error("❌ Xatolik /tests buyruqda:", error);
-        ctx.reply("⚠️ Xatolik yuz berdi, iltimos qayta urinib ko‘ring.");
+        await ctx.reply("⚠️ Xatolik yuz berdi, iltimos qayta urinib ko‘ring.");
       }
     });
 
-    this.bot.command("addtest", (ctx) => {
+    this.bot.command("addtest", async (ctx) => {
       if (!this.isAdmin(ctx.from.id)) {
         return ctx.reply("⛔ Sizda ruxsat yo‘q!");
       }
-      ctx.reply("🌍 Test tili qanday bo‘lishini tanlang: UZ / RU");
+      await ctx.reply("🌍 Test tili qanday bo‘lishini tanlang: UZ / RU");
       this.sessions.set(ctx.from.id, {
         step: "adding_language",
         questions: [],
       });
     });
 
-    this.bot.command("help", (ctx) => {
-      ctx.reply("Yordam buyrug‘i ishladi!");
+    this.bot.command("help", async (ctx) => {
+      await ctx.reply(
+        "📝 /tests - test tanlash va ishlash\n🚫 /cancel_test - boshlangan testni bekor qilish\n\nSavolga tugmani bosib yoki javobni yozib javob bering. Natija va xatolar oxirida chiqadi." +
+          (this.isAdmin(ctx.from.id) ? "\n\n➕ /addtest - yangi test qo‘shish\n💾 /save_test - qo‘shilgan testni saqlash" : "")
+      );
     });
 
     this.bot.command("cancel_test", async (ctx) => {
       if (this.sessions.has(ctx.from.id)) {
         this.sessions.delete(ctx.from.id);
 
-        try {
-          if ("message" in (ctx.callbackQuery ?? {})) {
-            await ctx.telegram.editMessageReplyMarkup(
-              ctx.chat?.id,
-              (ctx.callbackQuery as any)?.message?.message_id ?? 0,
-              undefined,
-              { inline_keyboard: [] }
-            );
-          }
-        } catch (err) {
-          console.error("Xabarni tahrirlashda xatolik:", err.message);
-        }
-
-        ctx.reply("🚫 Test bekor qilindi.", {
+        await ctx.reply("🚫 Test bekor qilindi.", {
           reply_markup: { remove_keyboard: true },
         });
       } else {
-        ctx.reply("⚠️ Siz hozir hech qanday test ishlamayapsiz.");
+        await ctx.reply("⚠️ Siz hozir hech qanday test ishlamayapsiz.");
       }
     });
 
@@ -135,11 +139,11 @@ export class BotService {
               session.language
             );
             if (!tests.length) {
-              ctx.reply("❌ Ushbu tilda testlar topilmadi.");
+              await ctx.reply("❌ Ushbu tilda testlar topilmadi.");
               return this.sessions.delete(ctx.from.id);
             }
 
-            ctx.reply(
+            await ctx.reply(
               "📚 Testni tanlang:",
               Markup.keyboard(tests.map((t) => [t.name]))
                 .oneTime()
@@ -149,7 +153,7 @@ export class BotService {
             session.tests = tests;
           } catch (error) {
             console.error("❌ Xatolik: getTestsByLanguage ishlamayapti", error);
-            ctx.reply("⚠️ Xatolik yuz berdi, iltimos qayta urinib ko‘ring.");
+            await ctx.reply("⚠️ Xatolik yuz berdi, iltimos qayta urinib ko‘ring.");
           }
           break;
 
@@ -169,20 +173,14 @@ export class BotService {
             return ctx.reply("❌ Ushbu testda savollar mavjud emas.");
           }
 
+          // Sanoq paytida kelgan xabar testni ikkinchi marta boshlamasin
+          session.step = "starting";
           await ctx.reply(`✅ Siz '${selectedTest.name}' testini tanladingiz.`);
 
-          // 3, 2, 1 sanash
-          for (let i = 3; i > 0; i--) {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            await ctx.reply(`⏳ ${i}`);
-          }
-
-          session.step = "answering_questions";
-          session.currentQuestionIndex = 0;
-          session.currentTest = selectedTest;
-          session.correctAnswers = 0;
-
-          this.askQuestion(ctx, session);
+          // Kutilmaydi: aks holda sanoq tugaguncha bot boshqa hech kimga javob bermaydi
+          void this.startTest(ctx, session, selectedTest).catch((error) =>
+            this.logger.error("Testni boshlashda xatolik", error)
+          );
           break;
 
         case "answering_questions":
@@ -197,33 +195,30 @@ export class BotService {
           const questionIndex = session.currentQuestionIndex;
           const currentQuestion = test.questions[questionIndex];
 
-          if (
-            ctx.message.text.trim().toLowerCase() !==
-            currentQuestion.correctAnswer.toLowerCase()
-          ) {
-            session.wrongAnswers = session.wrongAnswers || [];
-            session.wrongAnswers.push({
-              question: currentQuestion.question,
-              yourAnswer: ctx.message.text.trim(),
-              correctAnswer: currentQuestion.correctAnswer,
-            });
-          } else {
-            session.correctAnswers = (session.correctAnswers || 0) + 1;
-          }
+          const givenAnswer = ctx.message.text.trim();
+          const answers = (session.answers ??= []);
+          answers.push({
+            question: currentQuestion.question,
+            givenAnswer,
+            correctAnswer: currentQuestion.correctAnswer,
+            isCorrect: givenAnswer.toLowerCase() === currentQuestion.correctAnswer.toLowerCase(),
+          });
 
           session.currentQuestionIndex++;
 
           if (session.currentQuestionIndex < test.questions.length) {
-            this.askQuestion(ctx, session);
+            await this.askQuestion(ctx, session);
           } else {
+            this.sessions.delete(ctx.from.id);
+            const wrongAnswers = answers.filter((item) => !item.isCorrect);
             let errorMessage = "";
-            if (session.wrongAnswers && session.wrongAnswers.length > 0) {
+            if (wrongAnswers.length > 0) {
               errorMessage =
                 "❌ Xatolar:\n\n" +
-                session.wrongAnswers
+                wrongAnswers
                   .map(
                     (item, i) =>
-                      `${i + 1}. ${item.question}\n❌ Sizning javobingiz: ${item.yourAnswer}\n✅ To‘g‘ri javob: ${item.correctAnswer}\n`
+                      `${i + 1}. ${item.question}\n❌ Sizning javobingiz: ${item.givenAnswer}\n✅ To‘g‘ri javob: ${item.correctAnswer}\n`
                   )
                   .join("\n");
             } else {
@@ -231,29 +226,14 @@ export class BotService {
                 "🎉 Siz barcha savollarga to‘g‘ri javob berdingiz!";
             }
 
-            ctx.reply(
-              `🏁 Test tugadi! Siz ${test.questions.length} ta savoldan ${session.correctAnswers} tasiga to‘g‘ri javob berdingiz.\n\n${errorMessage}`,
+            await ctx.reply(
+              `🏁 Test tugadi! Siz ${test.questions.length} ta savoldan ${answers.length - wrongAnswers.length} tasiga to‘g‘ri javob berdingiz.\n\n${errorMessage}`,
               {
                 reply_markup: { remove_keyboard: true },
               }
             );
 
-            try {
-              if ((ctx.callbackQuery as any)?.message) {
-                ctx
-                  .editMessageReplyMarkup({ inline_keyboard: [] })
-                  .catch((err) => {
-                    console.error("Xabarni tahrirlashda xatolik:", err.message);
-                  });
-              }
-            } catch (error) {
-              console.error(
-                "❌ Xatolik: Inline tugmalarni o‘chirishda muammo!",
-                error
-              );
-            }
-
-            this.sessions.delete(ctx.from.id);
+            await this.userAnswerService.saveResult(ctx.from.id, test._id, answers);
           }
           break;
       }
@@ -268,13 +248,13 @@ export class BotService {
           }
           session.language = lang;
           session.step = "adding_test_name";
-          ctx.reply("📝 1️⃣ Testlar to‘plami nomini kiriting:");
+          await ctx.reply("📝 1️⃣ Testlar to‘plami nomini kiriting:");
           break;
 
         case "adding_test_name":
           session.testName = ctx.message.text.trim();
           session.step = "adding_questions";
-          ctx.reply(
+          await ctx.reply(
             "✏️ 2️⃣ Endi savollarni kiritishni boshlang:\n\nSavol | Variant1, Variant2, Variant3, Variant4 | To‘g‘ri javob\n\nTugatish uchun /save_test buyrug‘ini bosing."
           );
           break;
@@ -295,7 +275,7 @@ export class BotService {
               })),
             });
 
-            ctx.reply(`✅ Test '${session.testName}' muvaffaqiyatli saqlandi!`);
+            await ctx.reply(`✅ Test '${session.testName}' muvaffaqiyatli saqlandi!`);
             this.sessions.delete(ctx.from.id);
           } else {
             const parts = ctx.message.text.split("|").map((p) => p.trim());
@@ -310,6 +290,9 @@ export class BotService {
             if (options.length !== 4) {
               return ctx.reply("⚠️ 4 ta variant kiritish shart!");
             }
+            if (!options.some((option) => option.toLowerCase() === correctAnswer.toLowerCase())) {
+              return ctx.reply("⚠️ To‘g‘ri javob variantlar ichida bo‘lishi kerak!");
+            }
 
             session.questions!.push({
               question: questionText,
@@ -317,7 +300,7 @@ export class BotService {
               options,
               correctAnswer,
             });
-            ctx.reply(
+            await ctx.reply(
               "✅ Savol qo‘shildi! Yangi savol kiriting yoki /save_test buyrug‘ini bosing."
             );
           }
@@ -326,7 +309,23 @@ export class BotService {
     });
   }
 
-  private askQuestion(ctx: Context, session: Session) {
+  private async startTest(ctx: Context, session: Session, test: Session["currentTest"]) {
+    // 3, 2, 1 sanash
+    for (let i = 3; i > 0; i--) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      // Sanoq paytida /cancel_test yoki yangi buyruq berilgan bo'lishi mumkin
+      if (this.sessions.get(ctx.from!.id) !== session) return;
+      await ctx.reply(`⏳ ${i}`);
+    }
+
+    session.step = "answering_questions";
+    session.currentQuestionIndex = 0;
+    session.currentTest = test;
+    session.answers = [];
+    await this.askQuestion(ctx, session);
+  }
+
+  private async askQuestion(ctx: Context, session: Session) {
     if (!session.currentTest || session.currentQuestionIndex === undefined) {
       return ctx.reply("⚠️ Xatolik yuz berdi, test qayta ishga tushiring.");
     }
@@ -340,17 +339,16 @@ export class BotService {
     const questionNumber = session.currentQuestionIndex + 1;
 
     if (question.type === "multiple-choice") {
-      ctx.reply(
+      await ctx.reply(
         ` ${questionNumber}. ${question.question}\n\n${question.options
           ?.map((opt: string, idx: number) => `${idx + 1}. ${opt}`)
           .join("\n")}`,
         Markup.keyboard(question.options!).oneTime().resize()
       );
     } else {
-      ctx.reply(` ${questionNumber}. ${question.question}`);
+      await ctx.reply(` ${questionNumber}. ${question.question}`);
     }
 
-    // console.log(`📌 ${questionNumber}-savol:`, question);
   }
 
   private isAdmin(userId: number): boolean {

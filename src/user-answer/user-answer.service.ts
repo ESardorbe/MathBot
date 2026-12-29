@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
-import { UserAnswer, UserAnswerDocument } from "../schema/user-answer.schema";
+import { Model, Types } from "mongoose";
+import { Answer, UserAnswer, UserAnswerDocument } from "../schema/user-answer.schema";
 
 @Injectable()
 export class UserAnswerService {
@@ -9,28 +9,26 @@ export class UserAnswerService {
     @InjectModel(UserAnswer.name) private readonly userAnswerModel: Model<UserAnswerDocument>
   ) {}
 
-  // ✅ Foydalanuvchi javobini saqlash
-  async saveAnswer(userId: number, testId: string, userAnswer: string, correctAnswer: string) {
-    const isCorrect = userAnswer === correctAnswer;
-    const answer = new this.userAnswerModel({
-      userId,
-      testId,
-      userAnswer,
-      correctAnswer,
-      isCorrect,
-      createdAt: new Date(),
+  // ✅ Tugagan test natijasini saqlash
+  async saveResult(telegramId: number, testId: Types.ObjectId | string, answers: Answer[]) {
+    return this.userAnswerModel.create({
+      telegramId,
+      testCollection: new Types.ObjectId(testId),
+      answers,
+      totalScore: answers.filter((answer) => answer.isCorrect).length,
     });
-
-    return answer.save();
   }
 
-  // ✅ Foydalanuvchining barcha javoblarini olish
-  async getUserAnswers(userId: number) {
-    return this.userAnswerModel.find({ userId }).exec();
+  // ✅ Foydalanuvchining barcha natijalarini olish
+  async getUserAnswers(telegramId: number) {
+    return this.userAnswerModel.find({ telegramId }).sort({ createdAt: -1 }).exec();
   }
 
-  // ✅ Ma'lum bir test bo‘yicha foydalanuvchining javoblarini olish
-  async getUserAnswersByTest(userId: number, testId: string) {
-    return this.userAnswerModel.find({ userId, testId }).exec();
+  // ✅ Ma'lum bir test bo‘yicha foydalanuvchining natijalarini olish
+  async getUserAnswersByTest(telegramId: number, testId: string) {
+    return this.userAnswerModel
+      .find({ telegramId, testCollection: new Types.ObjectId(testId) })
+      .sort({ createdAt: -1 })
+      .exec();
   }
 }
